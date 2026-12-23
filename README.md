@@ -49,7 +49,10 @@ behaviour comes from:
 - No libc cap, which clashed with Netweir's lockfile.
 - Early data a server turns down goes again as soon as the handshake is
   done, as QUICHE's `QuicSession::OnZeroRttRejected` has it, rather than
-  once loss detection calls it lost.
+  once loss detection calls it lost. The handshake goes on in the same
+  call after BoringSSL tells of the rejection, as Chrome's
+  `TlsClientHandshaker::HandleZeroRttReject` does, so a server flight in
+  one datagram doesn't leave it waiting for a timer.
 
 On the `safari-27` branch, which builds on `chrome-157`, three more options
 lay a connection out as a recording of Safari 27.2 on macOS showed it.

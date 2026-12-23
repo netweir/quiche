@@ -561,12 +561,31 @@ impl Handshake {
     }
 
     pub fn do_handshake(&mut self, ex_data: &mut ExData) -> Result<()> {
-        self.set_ex_data(*QUICHE_EX_DATA_INDEX, ex_data)?;
-        let rc = unsafe { SSL_do_handshake(self.as_mut_ptr()) };
-        self.set_ex_data::<Connection>(*QUICHE_EX_DATA_INDEX, ptr::null())?;
+        let rejected_before = self.early_data_rejected;
+        let mut again = true;
+        loop {
+            self.set_ex_data(*QUICHE_EX_DATA_INDEX, ex_data)?;
+            let rc = unsafe { SSL_do_handshake(self.as_mut_ptr()) };
+            self.set_ex_data::<Connection>(*QUICHE_EX_DATA_INDEX, ptr::null())?;
 
-        self.set_transport_error(ex_data, rc);
-        self.map_result_ssl(rc)
+            self.set_transport_error(ex_data, rc);
+            let result = self.map_result_ssl(rc);
+            // netweir: BoringSSL stops at the rejection of early data, with
+            // the rest of the server's flight (its Finished) still to read;
+            // the handshake goes on at once, as
+            // TlsClientHandshaker::HandleZeroRttReject calls
+            // AdvanceHandshake again. Waiting for the next packet left it
+            // until a timer fired when the flight came in one datagram.
+            if again &&
+                result == Err(Error::Done) &&
+                self.early_data_rejected &&
+                !rejected_before
+            {
+                again = false;
+                continue;
+            }
+            return result;
+        }
     }
 
     pub fn process_post_handshake(&mut self, ex_data: &mut ExData) -> Result<()> {

@@ -1354,6 +1354,79 @@ fn zero_rtt_rejected_is_sent_again_at_once(
     assert_eq!(&b[..12], b"hello, world");
 }
 
+/// netweir: the handshake goes on in the same call once BoringSSL has
+/// told of the rejection, as TlsClientHandshaker::HandleZeroRttReject
+/// calls AdvanceHandshake again. The server's whole flight in one
+/// datagram used to leave the client unfinished, and its 0-RTT data
+/// unsent, until a timer fired.
+#[rstest]
+fn zero_rtt_rejected_in_one_datagram_finishes_the_handshake(
+    #[values("cubic", "bbr2_gcongestion")] cc_algorithm_name: &str,
+) {
+    let new_config = |early: bool| {
+        let mut config = test_utils::config_no_pq(PROTOCOL_VERSION).unwrap();
+        assert_eq!(config.set_cc_algorithm_name(cc_algorithm_name), Ok(()));
+        config
+            .load_cert_chain_from_pem_file("examples/cert.crt")
+            .unwrap();
+        config
+            .load_priv_key_from_pem_file("examples/cert.key")
+            .unwrap();
+        config
+            .set_application_protos(&[b"proto1", b"proto2"])
+            .unwrap();
+        config.set_initial_max_data(30);
+        config.set_initial_max_stream_data_bidi_local(15);
+        config.set_initial_max_stream_data_bidi_remote(15);
+        config.set_initial_max_streams_bidi(3);
+        if early {
+            config.enable_early_data();
+        }
+        // One ticket key, so the second server resumes the session.
+        config.set_ticket_key(&[0x42; 48]).unwrap();
+        config.verify_peer(false);
+        config
+    };
+    let mut config = new_config(true);
+
+    let mut pipe = test_utils::Pipe::with_config(&mut config).unwrap();
+    assert_eq!(pipe.handshake(), Ok(()));
+    let session = pipe.client.session().unwrap();
+
+    // The same session, resumed by a server that takes no early data.
+    let mut other = new_config(false);
+    let mut pipe =
+        test_utils::Pipe::with_client_and_server_config(&mut config, &mut other)
+            .unwrap();
+    assert_eq!(pipe.client.set_session(session), Ok(()));
+    let mut buf = [0; 65535];
+    let (len, _) = pipe.client.send(&mut buf).unwrap();
+    let mut initial = buf[..len].to_vec();
+    assert_eq!(pipe.client.stream_send(4, b"hello, world", true), Ok(12));
+    let (len, _) = pipe.client.send(&mut buf).unwrap();
+    let mut early = buf[..len].to_vec();
+    assert_eq!(pipe.server_recv(&mut initial), Ok(initial.len()));
+    let _ = pipe.server_recv(&mut early);
+
+    // The server's flight, its packets coalesced into one datagram.
+    let flight = test_utils::emit_flight(&mut pipe.server).unwrap();
+    let mut one: Vec<u8> = flight.iter().flat_map(|(d, _)| d.clone()).collect();
+    assert_eq!(pipe.client_recv(&mut one), Ok(one.len()));
+
+    assert!(pipe.client.is_resumed());
+    assert!(pipe.client.is_zero_rtt_rejected());
+    assert!(pipe.client.is_established(), "{} datagrams", flight.len());
+    // The next datagram carries the client's Finished and, with the
+    // 1-RTT keys, what went in 0-RTT.
+    let mut next = test_utils::emit_flight(&mut pipe.client).unwrap();
+    for (d, _) in next.iter_mut() {
+        let _ = pipe.server_recv(d);
+    }
+    let mut b = [0; 15];
+    assert_eq!(pipe.server.stream_recv(4, &mut b), Ok((12, true)));
+    assert_eq!(&b[..12], b"hello, world");
+}
+
 #[rstest]
 fn zero_rtt(#[values("cubic", "bbr2_gcongestion")] cc_algorithm_name: &str) {
     let mut buf = [0; 65535];
