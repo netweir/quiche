@@ -49,7 +49,10 @@ behaviour comes from:
 - No libc cap, which clashed with Netweir's lockfile.
 - Early data a server turns down goes again as soon as the handshake is
   done, as QUICHE's `QuicSession::OnZeroRttRejected` has it, rather than
-  once loss detection calls it lost.
+  once loss detection calls it lost. The handshake goes on in the same
+  call after BoringSSL tells of the rejection, as Chrome's
+  `TlsClientHandshaker::HandleZeroRttReject` does, so a server flight in
+  one datagram doesn't leave it waiting for a timer.
 
 None of it changes quiche unless it's turned on, except the QPACK decoder,
 plain AES-GCM, the resend of early data turned down, and the pruned
